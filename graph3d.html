@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Logseq Graph 3D</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <script src="https://unpkg.com/3d-force-graph"></script>
+    <style>
+      :root {
+        --bg: #ffffff;
+        --fg: #0f172a;
+        --muted: #64748b;
+        --border: #e5e7eb;
+        --panel-bg: #f8fafc;
+      }
+      [data-theme="dark"] {
+        --bg: #0b0f19;
+        --fg: #e5e7eb;
+        --muted: #9aa4b2;
+        --border: #1f2937;
+        --panel-bg: #0f1422;
+      }
+      html,
+      body,
+      #wrap {
+        height: 100%;
+      }
+      body {
+        margin: 0;
+        font-family: system-ui, -apple-system, Segoe UI, Roboto, Helvetica,
+          Arial;
+        background: var(--bg);
+        color: var(--fg);
+      }
+
+      /* Layout */
+      #wrap {
+        display: grid;
+        grid-template-rows: auto 1fr;
+      }
+      #bar {
+        position: sticky;
+        top: 0;
+        z-index: 5;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.5rem;
+        padding: 0.6rem 0.8rem;
+        border-bottom: 1px solid var(--border);
+        background: var(--bg);
+      }
+      #main {
+        display: grid;
+        grid-template-columns: 260px 1fr;
+        height: 100%;
+        min-height: 0;
+      }
+      #panel {
+        border-right: 1px solid var(--border);
+        background: var(--panel-bg);
+        padding: 0.6rem 0.6rem 1rem;
+        overflow: auto;
+      }
+      #graph {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        min-height: 0;
+      }
+
+      /* Controls */
+      input,
+      button,
+      label {
+        font-size: 14px;
+      }
+      input[type="text"] {
+        padding: 0.38rem 0.5rem;
+      }
+      button {
+        padding: 0.42rem 0.6rem;
+      }
+      .muted {
+        color: var(--muted);
+        font-size: 12px;
+        margin-left: 0.5rem;
+      }
+      .spacer {
+        flex: 1 1 auto;
+      }
+      .group {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.5rem;
+      }
+      .icon-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 32px;
+        height: 32px;
+        border: 1px solid var(--border);
+        background: transparent;
+        border-radius: 8px;
+        cursor: pointer;
+      }
+
+      /* Side panel */
+      .section {
+        margin-bottom: 1rem;
+      }
+      .section-title {
+        font-weight: 600;
+        font-size: 12px;
+        color: var(--muted);
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        margin: 0.5rem 0 0.25rem;
+      }
+      .stack {
+        display: flex;
+        flex-direction: column;
+        gap: 0.4rem;
+      }
+
+      /* Small screens: collapse sidebar width */
+      @media (max-width: 900px) {
+        #main {
+          grid-template-columns: 200px 1fr;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="wrap">
+      <div id="bar">
+        <div class="group">
+          <label
+            >Endpoint
+            <input id="endpoint" size="34" value="http://127.0.0.1:12315/api"
+          /></label>
+          <label
+            >Token <input id="token" size="24" placeholder="paste token"
+          /></label>
+          <label
+            >Graph name
+            <input
+              id="graphname"
+              size="16"
+              placeholder="optional (for deep links)"
+          /></label>
+          <span class="muted">Tip: endpoint + token saved on Load.</span>
+        </div>
+        <span class="spacer"></span>
+        <div class="group">
+          <button id="load">Load graph</button>
+          <button id="fit">Fit</button>
+          <button id="reset">Reset forces</button>
+          <button id="clearSel">Clear selection</button>
+          <button
+            id="themeToggle"
+            title="Toggle dark mode"
+            class="icon-btn"
+            aria-label="Toggle dark mode"
+          >
+            <span id="themeIcon">🌙</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="main">
+        <aside id="panel">
+          <div class="section">
+            <div class="section-title">Filters</div>
+            <div class="stack">
+              <label
+                ><input type="checkbox" id="showJournals" checked /> Show
+                journal nodes</label
+              >
+              <label
+                ><input type="checkbox" id="showPages" checked /> Show page
+                nodes</label
+              >
+            </div>
+          </div>
+          <div class="section">
+            <div class="section-title">Color node types</div>
+            <div class="stack">
+              <label
+                ><input type="checkbox" id="colorTypes" checked /> Enable</label
+              >
+            </div>
+          </div>
+        </aside>
+        <div id="graph"></div>
+      </div>
+    </div>
+
+    <script>
+      const $ = (id) => document.getElementById(id);
+      const endpointInput = $("endpoint"),
+        tokenInput = $("token"),
+        graphNameInput = $("graphname");
+      const colorTypesEl = $("colorTypes");
+      const showJournalsEl = $("showJournals");
+      const showPagesEl = $("showPages");
+
+      // Theme: manual toggle with stored preference; falls back to OS if none stored
+      const themeToggleBtn = $("themeToggle");
+      const themeIcon = $("themeIcon");
+      const mq = window.matchMedia("(prefers-color-scheme: dark)");
+      const storedTheme = localStorage.getItem("ls3d:theme");
+      let currentTheme = storedTheme || (mq.matches ? "dark" : "light");
+      document.documentElement.setAttribute("data-theme", currentTheme);
+      if (!storedTheme && mq.addEventListener) {
+        mq.addEventListener("change", (e) => {
+          if (!localStorage.getItem("ls3d:theme")) {
+            currentTheme = e.matches ? "dark" : "light";
+            document.documentElement.setAttribute("data-theme", currentTheme);
+            applyTheme();
+            updateThemeIcon();
+          }
+        });
+      }
+
+      function updateThemeIcon() {
+        themeIcon.textContent = currentTheme === "dark" ? "☀️" : "🌙";
+      }
+      function setTheme(t) {
+        currentTheme = t;
+        document.documentElement.setAttribute("data-theme", currentTheme);
+        localStorage.setItem("ls3d:theme", currentTheme);
+        applyTheme();
+        updateThemeIcon();
+      }
+      themeToggleBtn.onclick = () =>
+        setTheme(currentTheme === "dark" ? "light" : "dark");
+      updateThemeIcon();
+
+      const PALETTE = {
+        light: {
+          bg: "#ffffff",
+          base: "#3B82F6",
+          journal: "#A855F7",
+          neighbor: "#10B981",
+          selected: "#F97316",
+          edge: "#64748B",
+          edgeHi: "#2563EB",
+        },
+        dark: {
+          bg: "#0b0f19",
+          base: "#93c5fd",
+          journal: "#c084fc",
+          neighbor: "#34d399",
+          selected: "#fb923c",
+          edge: "#94a3b8",
+          edgeHi: "#60a5fa",
+        },
+      };
+
+      function applyTheme() {
+        const p = PALETTE[currentTheme];
+        Graph && Graph.backgroundColor(p.bg);
+        refreshStyles();
+      }
+
+      // Persist settings
+      ["endpoint", "token", "graphname"].forEach((k) => {
+        const v = localStorage.getItem("ls3d:" + k);
+        if (v) $(k).value = v;
+      });
+      function saveSettings() {
+        localStorage.setItem("ls3d:endpoint", endpointInput.value.trim());
+        localStorage.setItem("ls3d:token", tokenInput.value.trim());
+        localStorage.setItem("ls3d:graphname", graphNameInput.value.trim());
+      }
+
+      async function callApi(method, args = []) {
+        const endpoint = endpointInput.value.trim();
+        const token = tokenInput.value.trim();
+        const res = await fetch(endpoint, {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer " + token,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ method, args }),
+        });
+        if (!res.ok) {
+          const t = await res.text().catch(() => "");
+          throw new Error(`HTTP ${res.status} ${res.statusText} — ${t}`);
+        }
+        return res.json();
+      }
+
+      // Queries
+      const EDGES_QUERY = `
+      [:find ?from ?to
+       :where
+         [?b :block/refs ?p]
+         [?b :block/page ?pg]
+         [?pg :block/name ?from]
+         [?p  :block/name ?to]
+      ]`;
+
+      const JOURNALS_QUERY = `
+      [:find ?name
+       :where
+         [?p :block/journal? true]
+         [?p :block/name ?name]
+      ]`;
+
+      async function fetchEdges() {
+        const result = await callApi("logseq.DB.datascriptQuery", [
+          EDGES_QUERY,
+        ]);
+        const edges = (result || [])
+          .map((t) => (Array.isArray(t) ? t : [t]))
+          .map(([from, to]) => ({ from: String(from), to: String(to) }))
+          .filter((e) => e.from && e.to && e.from !== e.to);
+        const seen = new Set();
+        return edges.filter((e) => {
+          const k = e.from + "→" + e.to;
+          if (seen.has(k)) return false;
+          seen.add(k);
+          return true;
+        });
+      }
+
+      async function fetchJournalPages() {
+        const rows = await callApi("logseq.DB.datascriptQuery", [
+          JOURNALS_QUERY,
+        ]);
+        return new Set(
+          (rows || []).map((r) => String(Array.isArray(r) ? r[0] : r))
+        );
+      }
+
+      function toForceGraph(edges, journalSet = new Set()) {
+        const nodeSet = new Map();
+        edges.forEach((e) => {
+          if (!nodeSet.has(e.from))
+            nodeSet.set(e.from, {
+              id: e.from,
+              deg: 0,
+              journal: journalSet.has(e.from),
+            });
+          if (!nodeSet.has(e.to))
+            nodeSet.set(e.to, {
+              id: e.to,
+              deg: 0,
+              journal: journalSet.has(e.to),
+            });
+          nodeSet.get(e.from).deg++;
+          nodeSet.get(e.to).deg++;
+        });
+        const nodes = Array.from(nodeSet.values());
+        const links = edges.map((e) => ({ source: e.from, target: e.to }));
+        const nodesById = new Map(nodes.map((n) => [n.id, n]));
+        return { nodes, links, nodesById };
+      }
+
+      // Global render state
+      let fullData = null; // full {nodes, links, nodesById}
+      let adjacency = new Map(); // id -> Set(neighborIds) for current visibility
+      let selectedId = null;
+      let currentAllowed = null; // Set of visible node ids
+      let currentDeg = new Map(); // Map id -> degree under current filters
+
+      function rebuildAdjacency(allowedSet) {
+        adjacency = new Map();
+        const allowed = allowedSet || currentAllowed;
+        if (!allowed || !fullData) return;
+        fullData.links.forEach((l) => {
+          const s = typeof l.source === "object" ? l.source.id : l.source;
+          const t = typeof l.target === "object" ? l.target.id : l.target;
+          if (!allowed.has(s) || !allowed.has(t)) return;
+          if (!adjacency.has(s)) adjacency.set(s, new Set());
+          if (!adjacency.has(t)) adjacency.set(t, new Set());
+          adjacency.get(s).add(t);
+          adjacency.get(t).add(s);
+        });
+      }
+
+      function isNeighbor(a, b) {
+        return adjacency.get(a)?.has(b);
+      }
+
+      function setSelected(id) {
+        selectedId = id || null;
+        refreshStyles();
+      }
+
+      // Build the 3D scene
+      const graphEl = $("graph");
+      const Graph = ForceGraph3D()(graphEl)
+        .nodeLabel(
+          (n) =>
+            `${n.id}${n.journal ? " (journal)" : ""} • deg: ${
+              currentDeg.get(n.id) ?? n.deg
+            }`
+        )
+        .nodeVal((n) => 2 + Math.sqrt((currentDeg.get(n.id) ?? n.deg) || 1) * 2)
+        .linkOpacity(0.6);
+
+      // Keep renderer sized to container
+      function resize() {
+        Graph.width(graphEl.clientWidth).height(graphEl.clientHeight);
+      }
+      new ResizeObserver(resize).observe(graphEl);
+      window.addEventListener("resize", resize);
+
+      function refreshStyles() {
+        const p = PALETTE[currentTheme];
+
+        Graph.nodeColor((n) => {
+          if (selectedId && n.id === selectedId) return p.selected;
+          if (selectedId && isNeighbor(selectedId, n.id)) return p.neighbor;
+          if (colorTypesEl.checked && n.journal) return p.journal;
+          return p.base;
+        });
+
+        Graph.linkColor((l) => {
+          const s = typeof l.source === "object" ? l.source.id : l.source;
+          const t = typeof l.target === "object" ? l.target.id : l.target;
+          const touched = selectedId && (s === selectedId || t === selectedId);
+          return touched ? p.edgeHi : p.edge;
+        });
+
+        Graph.linkWidth((l) => {
+          const s = typeof l.source === "object" ? l.source.id : l.source;
+          const t = typeof l.target === "object" ? l.target.id : l.target;
+          return selectedId && (s === selectedId || t === selectedId) ? 2 : 1;
+        });
+
+        Graph.backgroundColor(p.bg);
+
+        // force re-eval of accessors
+        Graph.nodeColor(Graph.nodeColor());
+        Graph.linkColor(Graph.linkColor());
+        Graph.linkWidth(Graph.linkWidth());
+        Graph.nodeVisibility(Graph.nodeVisibility());
+        Graph.linkVisibility(Graph.linkVisibility());
+        Graph.nodeVal(Graph.nodeVal());
+      }
+
+      function applyFiltersAndRender() {
+        if (!fullData) return;
+        const showJ = showJournalsEl.checked;
+        const showP = showPagesEl.checked;
+
+        // Compute allowed nodes under filter (do NOT mutate graphData)
+        currentAllowed = new Set(
+          fullData.nodes
+            .filter((n) => (n.journal && showJ) || (!n.journal && showP))
+            .map((n) => n.id)
+        );
+
+        // Compute degree under current filter for sizing/labels
+        currentDeg = new Map();
+        fullData.links.forEach((l) => {
+          const s = typeof l.source === "object" ? l.source.id : l.source;
+          const t = typeof l.target === "object" ? l.target.id : l.target;
+          if (currentAllowed.has(s) && currentAllowed.has(t)) {
+            currentDeg.set(s, (currentDeg.get(s) || 0) + 1);
+            currentDeg.set(t, (currentDeg.get(t) || 0) + 1);
+          }
+        });
+
+        // Visibility accessors (keeps layout, avoids sphere reset)
+        Graph.nodeVisibility((n) => currentAllowed.has(n.id));
+        Graph.linkVisibility((l) => {
+          const s = typeof l.source === "object" ? l.source.id : l.source;
+          const t = typeof l.target === "object" ? l.target.id : l.target;
+          return currentAllowed.has(s) && currentAllowed.has(t);
+        });
+
+        // Rebuild adjacency for highlighting within current view
+        rebuildAdjacency(currentAllowed);
+
+        if (selectedId && !currentAllowed.has(selectedId)) setSelected(null);
+        refreshStyles();
+      }
+
+      // Controls
+      $("fit").onclick = () => Graph.zoomToFit(1200, 60);
+      $("reset").onclick = () => {
+        Graph.d3Force("charge").strength(-60);
+        Graph.numDimensions(3);
+        Graph.d3ReheatSimulation();
+      };
+      $("clearSel").onclick = () => setSelected(null);
+      colorTypesEl.onchange = () => refreshStyles();
+      showJournalsEl.onchange = () => applyFiltersAndRender();
+      showPagesEl.onchange = () => applyFiltersAndRender();
+
+      Graph.onNodeClick((n) => {
+        setSelected(n.id);
+        const graphName = graphNameInput.value.trim();
+        if (graphName) {
+          const url = `logseq://graph/${encodeURIComponent(
+            graphName
+          )}?page=${encodeURIComponent(n.id)}`;
+          window.open(url, "_blank");
+        }
+      });
+
+      $("load").onclick = async () => {
+        try {
+          saveSettings();
+          $("load").disabled = true;
+          $("load").textContent = "Loading…";
+
+          const [edges, journalNames] = await Promise.all([
+            fetchEdges(),
+            fetchJournalPages(),
+          ]);
+
+          fullData = toForceGraph(edges, journalNames);
+          Graph.graphData(fullData); // one-time data set
+          // ensure size synced
+          new ResizeObserver(() => {
+            Graph.width(graphEl.clientWidth).height(graphEl.clientHeight);
+          }).observe(graphEl);
+          // Default: allow all on first load
+          currentAllowed = new Set(fullData.nodes.map((n) => n.id));
+          currentDeg = new Map(fullData.nodes.map((n) => [n.id, n.deg]));
+          rebuildAdjacency(currentAllowed);
+          applyTheme();
+          refreshStyles();
+          Graph.zoomToFit(800, 60);
+          // Apply current UI filter state
+          applyFiltersAndRender();
+        } catch (e) {
+          alert("Load failed: " + e.message);
+          console.error(e);
+        } finally {
+          $("load").disabled = false;
+          $("load").textContent = "Load graph";
+        }
+      };
+    </script>
+  </body>
+</html>
